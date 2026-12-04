@@ -1,7 +1,9 @@
-//! Thin stdio LSP face over `beckett-core` (SPEC §3/§4, Phase B
-//! column): initialize/shutdown/exit, full-sync didOpen/didChange
-//! with publishDiagnostics, and documentSymbol. Everything else is
-//! answered with MethodNotFound until its tranche lands.
+//! Thin stdio LSP face over `beckett-core` (SPEC §3/§4):
+//! initialize/shutdown/exit, full-sync didOpen/didChange with
+//! publishDiagnostics, documentSymbol, and - since tranche B+1 -
+//! hover and go-to-definition, both delegated to `beckett_core::nav`.
+//! Everything else is answered with MethodNotFound until its
+//! tranche lands.
 //!
 //! The server never panics on malformed input: a bad message is
 //! skipped, and a document that fails to parse still yields its
@@ -95,7 +97,9 @@ impl Server {
                     json!({
                         "capabilities": {
                             "textDocumentSync": 1,
-                            "documentSymbolProvider": true
+                            "documentSymbolProvider": true,
+                            "hoverProvider": true,
+                            "definitionProvider": true
                         },
                         "serverInfo": { "name": "beckett", "version": "0.1.0" }
                     }),
@@ -136,6 +140,26 @@ impl Server {
                         json!({ "uri": uri, "diagnostics": [] }),
                     );
                 }
+            }
+            "textDocument/hover" => {
+                let uri = msg
+                    .pointer("/params/textDocument/uri")
+                    .and_then(|u| u.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let (line, character) = position_of(msg);
+                let result = self.hover_for(&uri, line, character);
+                self.respond(id, result);
+            }
+            "textDocument/definition" => {
+                let uri = msg
+                    .pointer("/params/textDocument/uri")
+                    .and_then(|u| u.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let (line, character) = position_of(msg);
+                let result = self.definition_for(&uri, line, character);
+                self.respond(id, result);
             }
             "textDocument/documentSymbol" => {
                 let uri = msg
@@ -204,6 +228,68 @@ impl Server {
         let godot = std::fs::read_to_string(root.join("project.godot")).ok();
         project = Project::from_sources(NativeDb::bundled().clone(), sources, godot.as_deref());
         Some((project, root))
+    }
+
+    /// Hover for a position, in the engine's shapes: one markdown
+    /// document (with a zero-width range at the request position),
+    /// an array of documents for multi-candidate answers, an empty
+    /// `contents` for an unresolved identifier, null for a
+    /// non-symbol position.
+    fn hover_for(&self, uri: &str, line: u32, character: u32) -> Value {
+        let Some((project, root)) = self.build_project() else {
+            return Value::Null;
+        };
+        let Some(path) = uri_to_path(uri) else {
+            return Value::Null;
+        };
+        let Some(file) = project.file(&path) else {
+            return Value::Null;
+        };
+        let offset = file.line_index.offset(line, character);
+        match beckett_core::nav::hover(&project, &root, &path, offset) {
+            None => Value::Null,
+            Some(beckett_core::Hover::Empty) => json!({ "contents": [] }),
+            Some(beckett_core::Hover::Documents(docs)) if docs.len() == 1 => json!({
+                "contents": { "kind": "markdown", "value": docs.into_iter().next() },
+                "range": {
+                    "start": { "line": line, "character": character },
+                    "end": { "line": line, "character": character }
+                }
+            }),
+            Some(beckett_core::Hover::Documents(docs)) => json!({ "contents": docs }),
+        }
+    }
+
+    /// Definition locations for a position: always an array (empty
+    /// when the symbol has no script definition).
+    fn definition_for(&self, uri: &str, line: u32, character: u32) -> Value {
+        let Some((project, _root)) = self.build_project() else {
+            return json!([]);
+        };
+        let Some(path) = uri_to_path(uri) else {
+            return json!([]);
+        };
+        let Some(file) = project.file(&path) else {
+            return json!([]);
+        };
+        let offset = file.line_index.offset(line, character);
+        let defs = beckett_core::nav::definitions(&project, &path, offset);
+        let locations: Vec<Value> = defs
+            .iter()
+            .filter_map(|d| {
+                let target = project.file(&d.path)?;
+                let (sl, sc) = target.line_index.position(d.range.start);
+                let (el, ec) = target.line_index.position(d.range.end);
+                Some(json!({
+                    "uri": format!("file://{}", d.path.display()),
+                    "range": {
+                        "start": { "line": sl, "character": sc },
+                        "end": { "line": el, "character": ec }
+                    }
+                }))
+            })
+            .collect();
+        json!(locations)
     }
 
     fn publish_all(&mut self) {
@@ -303,6 +389,19 @@ fn root_from_params(params: &Value) -> Option<PathBuf> {
 }
 
 /// Convert a `file://` URI to a path (minimal percent-decoding).
+/// The (line, character) of a textDocument position request.
+fn position_of(msg: &Value) -> (u32, u32) {
+    let line = msg
+        .pointer("/params/position/line")
+        .and_then(|l| l.as_u64())
+        .unwrap_or(0) as u32;
+    let character = msg
+        .pointer("/params/position/character")
+        .and_then(|c| c.as_u64())
+        .unwrap_or(0) as u32;
+    (line, character)
+}
+
 fn uri_to_path(uri: &str) -> Option<PathBuf> {
     let rest = uri.strip_prefix("file://")?;
     let rest = rest.strip_prefix("localhost").unwrap_or(rest);

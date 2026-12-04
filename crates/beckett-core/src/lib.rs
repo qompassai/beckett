@@ -11,6 +11,7 @@ pub mod analyzer;
 pub mod ast;
 pub mod lexer;
 pub mod native;
+pub mod nav;
 pub mod parser;
 pub mod project;
 pub mod span;
@@ -18,6 +19,7 @@ pub mod types;
 
 pub use analyzer::{analyze_file, analyze_project};
 pub use native::NativeDb;
+pub use nav::{Definition, Hover};
 pub use project::{ClassInfo, FileUnit, FuncSig, MemberInfo, MemberKind, Project};
 pub use span::{Diagnostic, LineIndex, Severity, Span};
 

@@ -193,6 +193,24 @@ impl NativeDb {
         None
     }
 
+    /// Find a method on a native class or its ancestors, together
+    /// with the declaring class (hover names the declarer).
+    pub fn find_method_decl(&self, class: &str, method: &str) -> Option<(&Sig, String)> {
+        for ancestor in self.class_chain(class) {
+            if let Some(nc) = self.classes.get(&ancestor)
+                && let Some(sig) = nc.methods.get(method)
+            {
+                return Some((sig, ancestor));
+            }
+        }
+        None
+    }
+
+    /// The variant names of a global enum (`Key`, `Error`, ...).
+    pub fn global_enum_values(&self, name: &str) -> Option<&Vec<String>> {
+        self.global_enums.get(name)
+    }
+
     /// Is `sub` a subclass of (or equal to) `sup` in the native chain?
     pub fn is_subclass(&self, sub: &str, sup: &str) -> bool {
         self.class_chain(sub).iter().any(|c| c == sup)
@@ -235,6 +253,12 @@ impl NativeDb {
     /// only the integer limit constants; the @GlobalScope float
     /// constants (PI, TAU, INF, NAN - official class reference) are
     /// seeded below.
+    /// The raw JSON value of a global constant, when the dump
+    /// carries one (hover renders evaluated values).
+    pub fn global_constant_value(&self, name: &str) -> Option<&String> {
+        self.global_constants.get(name)
+    }
+
     pub fn global_constant_type(&self, name: &str) -> Option<Type> {
         for (n, t) in SEEDED_GLOBAL_CONSTANTS {
             if *n == name {

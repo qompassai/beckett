@@ -16,6 +16,11 @@ impl Span {
         Span { start, end }
     }
 
+    /// Whether `offset` lies inside the span (end-exclusive).
+    pub fn contains(&self, offset: usize) -> bool {
+        offset >= self.start && offset < self.end
+    }
+
     /// The span covering both `self` and `other`.
     pub fn join(self, other: Span) -> Span {
         Span {
@@ -95,6 +100,32 @@ impl LineIndex {
             utf16_col += ch.len_utf16() as u32;
         }
         (line as u32, utf16_col)
+    }
+
+    /// The byte offset of a (line, utf16_character) position - the
+    /// inverse of `position`, clamped to the end of the line's text.
+    pub fn offset(&self, line: u32, utf16_char: u32) -> usize {
+        let Some(&line_start) = self.line_starts.get(line as usize) else {
+            return self.text.len();
+        };
+        let mut line_end = self
+            .line_starts
+            .get(line as usize + 1)
+            .copied()
+            .unwrap_or(self.text.len());
+        if line_end > line_start && self.text.as_bytes()[line_end - 1] == b'\n' {
+            line_end -= 1;
+        }
+        let mut used: u32 = 0;
+        let mut i = line_start;
+        for ch in self.text[line_start..line_end].chars() {
+            if used >= utf16_char {
+                break;
+            }
+            used += ch.len_utf16() as u32;
+            i += ch.len_utf8();
+        }
+        i
     }
 
     /// Number of lines in the indexed text.

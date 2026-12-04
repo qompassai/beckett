@@ -4,8 +4,8 @@ A clean-room GDScript language server in Rust: a library core
 (`beckett-core`) that the estate's making tools embed in-process, plus a
 thin stdio LSP binary (`beckett`) that editors run. Named for Samuel
 Beckett — Godot is named for his play, and this is the annotation layer
-that shows up while you wait: diagnostics, and in later tranches hover,
-definitions and hints, rendered between your lines.
+that shows up while you wait: diagnostics, hover, and definitions,
+rendered between your lines.
 
 The dialect of record is **Godot 4.7's GDScript**.
 
@@ -28,6 +28,24 @@ projects. At the Phase B gate (2026-12-04):
   are descriptive, not the engine's verbatim text.
 
 Zero divergences against the oracle set were carried out of the gate.
+
+At the B+1 gate (2026-12-04), hover and go-to-definition joined,
+gated the same way - the engine's own LSP as oracle over 59 probe
+points plus 26 corpus points:
+
+- Every definition target exact (file + range), including inherited
+  members, autoloads, enum variants, inner classes, and the
+  project-wide candidate list the engine answers with when a
+  member is not found on the receiver's type.
+- Every script-symbol hover byte-exact: signatures as written,
+  evaluated constant values, documentation comments.
+- Native-symbol hover is exact on the declaration line. The
+  ClassDB tables carry no documentation prose and no argument
+  defaults, and they flatten every utility function's return type
+  to Variant - three named divergences, not silent ones.
+- Planted controls: declarations moved by three inserted lines
+  move both answers by exactly three lines; a renamed symbol
+  resolves nowhere under its old name.
 
 ## Clean-room provenance law
 
