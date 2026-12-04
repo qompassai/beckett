@@ -5,12 +5,14 @@
 //! Usage: `nav_parity <project_dir> <oracle.json>`
 //!
 //! Rules: definition targets must match exactly (file + range).
-//! Hover for script symbols must match the full rendered document;
-//! hover for native symbols must match the declaration line (the
-//! ClassDB dump carries no documentation prose or argument
-//! defaults, so native prose is a named divergence class, not a
-//! failure). Every point must be answered; a point-by-point table
-//! and a summary are printed, and the exit code is non-zero on any
+//! Every hover must match the oracle's full rendered document,
+//! byte for byte after the file:// URI normalization below.
+//! Since the ClassDB cure (v2 native data: doc prose, argument
+//! defaults, true utility/builtin return types), native hovers
+//! are held to the same full-text bar as script hovers — the
+//! declaration-line gate of the original B+1 run is retired.
+//! Every point must be answered; a point-by-point table and a
+//! summary are printed, and the exit code is non-zero on any
 //! mismatch. Answers are computed twice and must be identical
 //! (twin-run).
 
@@ -38,71 +40,6 @@ fn normalize(s: &str) -> String {
         out.replace_range(uri_start..uri_end, &format!("file://<proj>/{rel}"));
     }
     out
-}
-
-fn first_line(s: &str) -> &str {
-    s.split('\n').next().unwrap_or("")
-}
-
-/// The declaration line of a native hover, normalized across the
-/// two named divergence classes: the ClassDB dump carries no
-/// argument defaults (strip ` = ...` inside the parameter list)
-/// and records void returns as Variant (unify the arrow tail).
-fn native_line(s: &str) -> String {
-    let line = first_line(s);
-    let mut out = String::with_capacity(line.len());
-    let mut depth = 0i32;
-    let mut chars = line.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '(' => {
-                depth += 1;
-                out.push(c);
-            }
-            ')' => {
-                depth -= 1;
-                out.push(c);
-            }
-            ' ' if depth == 1 && chars.peek() == Some(&'=') => {
-                // Skip " = <default>" up to the next top-level , or )
-                let mut d = depth;
-                for c2 in chars.by_ref() {
-                    match c2 {
-                        '(' => d += 1,
-                        ')' => {
-                            if d == depth {
-                                // This ) closes the parameter list;
-                                // emit it and stop skipping.
-                                out.push(')');
-                                depth -= 1;
-                                break;
-                            }
-                            d -= 1;
-                        }
-                        ',' if d == depth => {
-                            out.push(',');
-                            break;
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            _ => out.push(c),
-        }
-    }
-    out.replace(" -> Variant", " -> void")
-}
-
-/// Declaration line for a `@GlobalScope` utility hover: the
-/// ClassDB dump flattens every utility return type to Variant
-/// (all 114, verified), so the return tail is normalized away and
-/// the rest of the line must match exactly.
-fn utility_line(s: &str) -> String {
-    let line = native_line(s);
-    match line.rfind(" -> ") {
-        Some(i) => format!("{} -> *", &line[..i]),
-        None => line,
-    }
 }
 
 fn oracle_defs(v: &Value) -> Vec<(String, u64, u64, u64, u64)> {
@@ -166,7 +103,6 @@ fn main() -> ExitCode {
     let project = Project::from_dir(NativeDb::bundled().clone(), &root).expect("project loads");
 
     let mut full = 0usize;
-    let mut native_decl = 0usize;
     let mut failures: Vec<String> = Vec::new();
 
     for run in 0..2 {
@@ -194,9 +130,8 @@ fn main() -> ExitCode {
                 continue;
             }
 
-            // --- hover ---
+            // --- hover: full text, byte for byte ---
             let oh = &pt["hover"];
-            let is_script = oh.to_string().contains("Defined in [res://");
             let ok = match (&hov, oh) {
                 (None, Value::Null) => true,
                 (Some(Hover::Empty), _) => oh
@@ -214,15 +149,7 @@ fn main() -> ExitCode {
                     } else if let Some(value) =
                         oh.pointer("/contents/value").and_then(|v| v.as_str())
                     {
-                        if docs.len() != 1 {
-                            false
-                        } else if is_script {
-                            normalize(value) == normalize(&docs[0])
-                        } else if first_line(value).starts_with("\tfunc @GlobalScope.") {
-                            utility_line(value) == utility_line(&docs[0])
-                        } else {
-                            native_line(value) == native_line(&docs[0])
-                        }
+                        docs.len() == 1 && normalize(value) == normalize(&docs[0])
                     } else {
                         false
                     }
@@ -236,21 +163,12 @@ fn main() -> ExitCode {
                 continue;
             }
             if run == 0 {
-                if is_script {
-                    full += 1;
-                } else {
-                    native_decl += 1;
-                }
+                full += 1;
             }
         }
     }
 
-    println!(
-        "points: {} (script full-text {}, native/local declaration-line {})",
-        points.len(),
-        full,
-        native_decl
-    );
+    println!("points: {} (full-text {})", points.len(), full);
     if failures.is_empty() {
         println!("nav parity: PASS (twin-run identical)");
         ExitCode::SUCCESS
