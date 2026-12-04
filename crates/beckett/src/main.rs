@@ -23,6 +23,12 @@ struct Server {
 }
 
 fn main() -> ExitCode {
+    // The theodolite bridge requires a version probe on every server
+    // stanza; answer it before the LSP loop starts.
+    if std::env::args().any(|a| a == "--version" || a == "-V") {
+        println!("beckett {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
     let stdin = std::io::stdin();
     let mut reader = BufReader::new(stdin.lock());
     let mut server = Server {
