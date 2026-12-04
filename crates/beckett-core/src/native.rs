@@ -4,6 +4,13 @@
 //! and embedded as JSON; no implementation source of any GDScript
 //! analyzer was involved at any point.
 //!
+//! Since the ClassDB cure (v2 data, BUILD-LOG cure section), the
+//! table also carries argument default values (from the dump's own
+//! `default_value` fields), true return types for utility functions
+//! and builtin methods (the dump's flat `return_type` shape), and
+//! doc prose merged from the engine's published class-reference
+//! data for 4.7.2 — the extension dump itself carries no prose.
+//!
 //! On top of the dump, a small hand-seeded table binds enum types to
 //! the few properties whose dump type is plain `int` but whose
 //! documented type (official class reference) is an enum — the
@@ -16,7 +23,10 @@ use serde::Deserialize;
 
 use crate::types::Type;
 
-/// One callable signature from the API dump.
+/// One callable signature from the API dump. `doc` and the argument
+/// `default`s ride along since the ClassDB cure (v2 data): the dump
+/// itself carries the defaults, and the prose comes from the
+/// engine's class-reference data for 4.7.2 (see BUILD-LOG).
 #[derive(Debug, Clone, Deserialize)]
 pub struct Sig {
     pub args: Vec<SigArg>,
@@ -26,6 +36,8 @@ pub struct Sig {
     pub r#static: bool,
     #[serde(default)]
     pub vararg: bool,
+    #[serde(default)]
+    pub doc: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -33,6 +45,8 @@ pub struct SigArg {
     pub name: String,
     #[serde(rename = "type")]
     pub type_name: String,
+    #[serde(default, rename = "default")]
+    pub default_value: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -48,6 +62,22 @@ pub struct NativeClass {
     pub constants: HashMap<String, serde_json::Value>,
     #[serde(default)]
     pub signals: Vec<String>,
+    /// Class-reference prose (v2 data): brief + full description,
+    /// raw BBCode as the class reference carries it.
+    #[serde(default)]
+    pub brief: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub property_docs: HashMap<String, String>,
+    #[serde(default)]
+    pub constant_docs: HashMap<String, String>,
+    #[serde(default)]
+    pub signal_docs: HashMap<String, String>,
+    /// Signal argument lists from the dump's signal entries (v2
+    /// data); signals without arguments have no entry here.
+    #[serde(default)]
+    pub signal_args: HashMap<String, Vec<SigArg>>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -60,6 +90,14 @@ pub struct NativeBuiltin {
     pub enums: HashMap<String, Vec<String>>,
     #[serde(default)]
     pub constants: HashMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub brief: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub property_docs: HashMap<String, String>,
+    #[serde(default)]
+    pub constant_docs: HashMap<String, String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -70,6 +108,8 @@ struct NativeDump {
     utility: HashMap<String, Sig>,
     singletons: Vec<String>,
     global_constants: Vec<String>,
+    #[serde(default)]
+    global_constant_docs: HashMap<String, String>,
 }
 
 /// The native database: classes, builtins, global enums, utility
@@ -82,6 +122,8 @@ pub struct NativeDb {
     utility: HashMap<String, Sig>,
     singletons: HashSet<String>,
     global_constants: HashSet<String>,
+    /// Prose for @GlobalScope / @GDScript constants (v2 data).
+    global_constant_docs: HashMap<String, String>,
     /// (class, property) -> enum type name; seeded from the official
     /// class reference (see module docs).
     enum_properties: HashMap<(String, String), String>,
@@ -126,6 +168,7 @@ impl NativeDb {
             utility: dump.utility,
             singletons: dump.singletons.into_iter().collect(),
             global_constants: dump.global_constants.into_iter().collect(),
+            global_constant_docs: dump.global_constant_docs,
             enum_properties,
         })
     }
@@ -179,6 +222,72 @@ impl NativeDb {
             }
         }
         None
+    }
+
+    /// The class-reference prose for a property, walking the
+    /// inheritance chain like `find_property` does.
+    pub fn find_property_doc(&self, class: &str, prop: &str) -> Option<&str> {
+        for ancestor in self.class_chain(class) {
+            if let Some(doc) = self
+                .classes
+                .get(&ancestor)
+                .and_then(|nc| nc.property_docs.get(prop))
+            {
+                return Some(doc);
+            }
+        }
+        None
+    }
+
+    /// The class-reference prose for a constant on a native class or
+    /// its ancestors.
+    pub fn find_constant_doc(&self, class: &str, name: &str) -> Option<&str> {
+        for ancestor in self.class_chain(class) {
+            if let Some(doc) = self
+                .classes
+                .get(&ancestor)
+                .and_then(|nc| nc.constant_docs.get(name))
+            {
+                return Some(doc);
+            }
+        }
+        None
+    }
+
+    /// The class-reference prose for a signal on a native class or
+    /// its ancestors.
+    pub fn find_signal_doc(&self, class: &str, name: &str) -> Option<&str> {
+        for ancestor in self.class_chain(class) {
+            if let Some(doc) = self
+                .classes
+                .get(&ancestor)
+                .and_then(|nc| nc.signal_docs.get(name))
+            {
+                return Some(doc);
+            }
+        }
+        None
+    }
+
+    /// The argument list of a signal on a native class or its
+    /// ancestors, from the dump's signal entries.
+    pub fn find_signal_args(&self, class: &str, name: &str) -> Option<&Vec<SigArg>> {
+        for ancestor in self.class_chain(class) {
+            if let Some(args) = self
+                .classes
+                .get(&ancestor)
+                .and_then(|nc| nc.signal_args.get(name))
+            {
+                return Some(args);
+            }
+        }
+        None
+    }
+
+    /// The class-reference prose for a global (@GlobalScope /
+    /// @GDScript) constant.
+    pub fn global_constant_doc(&self, name: &str) -> Option<&str> {
+        self.global_constant_docs.get(name).map(String::as_str)
     }
 
     /// Find a method on a native class or its ancestors.

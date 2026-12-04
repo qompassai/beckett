@@ -1919,7 +1919,20 @@ fn render_hover(project: &Project, root: &Path, queried: &Path, res: &Res) -> St
                         None => format!("func {declarer}.{name}()"),
                     }
                 }
-                NativeKind::Signal => format!("signal {declarer}.{name}"),
+                NativeKind::Signal => {
+                    // The engine renders native signal hovers in
+                    // func form, with the signal's arguments.
+                    let params = db
+                        .find_signal_args(declarer, name)
+                        .map(|args| {
+                            args.iter()
+                                .map(|a| format!("{}: {}", a.name, a.type_name))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        })
+                        .unwrap_or_default();
+                    format!("func {declarer}.{name}({params}) -> void")
+                }
                 NativeKind::Constant => {
                     let v = if let Some(b) = db.builtin(declarer) {
                         b.constants.get(name)
@@ -1935,17 +1948,64 @@ fn render_hover(project: &Project, root: &Path, queried: &Path, res: &Res) -> St
                 }
                 NativeKind::EnumType => format!("enum {declarer}.{name}"),
             };
-            format!("\t{decl}\n\n")
+            let doc: Option<&str> = match kind {
+                NativeKind::Method => {
+                    let sig = if let Some(b) = db.builtin(declarer) {
+                        b.methods.get(name)
+                    } else {
+                        db.find_method_decl(declarer, name).map(|(s, _)| s)
+                    };
+                    sig.and_then(|s| s.doc.as_deref())
+                }
+                NativeKind::Property => {
+                    if let Some(b) = db.builtin(declarer) {
+                        b.property_docs.get(name).map(String::as_str)
+                    } else {
+                        db.find_property_doc(declarer, name)
+                    }
+                }
+                NativeKind::Constant => {
+                    if let Some(b) = db.builtin(declarer) {
+                        b.constant_docs.get(name).map(String::as_str)
+                    } else {
+                        db.find_constant_doc(declarer, name)
+                    }
+                }
+                NativeKind::Signal => db.find_signal_doc(declarer, name),
+                NativeKind::EnumType => None,
+            };
+            hover_text(decl, doc)
         }
         Res::NativeClass { name } => {
             let db = project.native();
             let mut d = format!("<Native> class {name}");
-            if let Some(nc) = db.class(name)
-                && let Some(inh) = &nc.inherits
-            {
-                d += &format!(" extends {inh}");
+            let mut raw_doc = String::new();
+            let mut brief = "";
+            let mut description = "";
+            if let Some(nc) = db.class(name) {
+                if let Some(inh) = &nc.inherits {
+                    d += &format!(" extends {inh}");
+                }
+                brief = &nc.brief;
+                description = &nc.description;
+            } else if let Some(b) = db.builtin(name) {
+                brief = &b.brief;
+                description = &b.description;
             }
-            format!("\t{d}\n\n")
+            if !brief.is_empty() {
+                raw_doc.push_str(brief);
+            }
+            if !description.is_empty() {
+                if !raw_doc.is_empty() {
+                    raw_doc.push_str("\n\n");
+                }
+                raw_doc.push_str(description);
+            }
+            if raw_doc.is_empty() {
+                format!("\t{d}\n\n")
+            } else {
+                hover_text(d, Some(&raw_doc))
+            }
         }
         Res::GlobalConst { name } => {
             let decl = match name.as_str() {
@@ -1970,10 +2030,12 @@ fn render_hover(project: &Project, root: &Path, queried: &Path, res: &Res) -> St
                     None => format!("const @GlobalScope.{name}"),
                 },
             };
-            format!("\t{decl}\n\n")
+            let doc = project.native().global_constant_doc(name);
+            hover_text(decl, doc)
         }
         Res::Utility { name } => {
-            let decl = match project.native().utility(name) {
+            let sig = project.native().utility(name);
+            let decl = match sig {
                 Some(sig) => format!(
                     "func @GlobalScope.{name}({}) -> {}",
                     native_params(sig),
@@ -1981,7 +2043,7 @@ fn render_hover(project: &Project, root: &Path, queried: &Path, res: &Res) -> St
                 ),
                 None => format!("func @GlobalScope.{name}()"),
             };
-            format!("\t{decl}\n\n")
+            hover_text(decl, sig.and_then(|s| s.doc.as_deref()))
         }
     }
 }
@@ -2207,7 +2269,10 @@ fn native_params(sig: &crate::native::Sig) -> String {
     }
     sig.args
         .iter()
-        .map(|p| format!("{}: {}", p.name, p.type_name))
+        .map(|p| match &p.default_value {
+            Some(d) => format!("{}: {} = {}", p.name, p.type_name, d),
+            None => format!("{}: {}", p.name, p.type_name),
+        })
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -2216,6 +2281,240 @@ fn native_params(sig: &crate::native::Sig) -> String {
 // Documentation comments
 // ---------------------------------------------------------------------------
 
+/// Hover body for a native declaration: the engine composes
+/// `"\t{decl}\n\n{prose}\n\n"` when the symbol carries class-
+/// reference prose, and `"\t{decl}\n\n"` when it does not.
+fn hover_text(decl: String, doc: Option<&str>) -> String {
+    match doc {
+        Some(raw) if !raw.is_empty() => {
+            let prose = render_doc(raw);
+            if prose.is_empty() {
+                format!("\t{decl}\n\n")
+            } else {
+                format!("\t{decl}\n\n{prose}\n\n")
+            }
+        }
+        _ => format!("\t{decl}\n\n"),
+    }
+}
+
+/// Render class-reference prose (Godot BBCode, as stored in the v2
+/// native data) into the markdown shape the engine's own hover
+/// produces. The rules were fitted against captured engine hovers
+/// (BUILD-LOG, cure section): in the class-reference data every
+/// prose paragraph is a single source line, and the engine emits
+/// the paragraphs joined with single newlines; `[codeblock]` and
+/// `[codeblocks]` (gdscript tab only) become gdscript fences with
+/// their lines joined with single newlines; reference tags become
+/// backticked names; `[b]` / `[i]` become `**` / `*`;
+/// `[url=U]t[/url]` becomes `[t](U)` with `$DOCS_URL` expanded to
+/// the 4.7 documentation base.
+fn render_doc(raw: &str) -> String {
+    let mut blocks: Vec<String> = Vec::new();
+    let mut text: Vec<&str> = Vec::new();
+    let lines: Vec<&str> = raw.lines().collect();
+    let mut i = 0usize;
+    while i < lines.len() {
+        let line = lines[i];
+        if line == "[codeblock]" || line == "[codeblocks]" {
+            flush_doc_text(&mut text, &mut blocks);
+            let close = if line == "[codeblock]" {
+                "[/codeblock]"
+            } else {
+                "[/codeblocks]"
+            };
+            let mut inner: Vec<&str> = Vec::new();
+            i += 1;
+            while i < lines.len() && lines[i] != close {
+                inner.push(lines[i]);
+                i += 1;
+            }
+            i += 1; // the closing tag line
+            if close == "[/codeblock]" {
+                blocks.push(render_fence(&inner));
+            } else if let Some(fence) = render_codeblocks(&inner) {
+                blocks.push(fence);
+            }
+        } else {
+            text.push(line);
+            i += 1;
+        }
+    }
+    flush_doc_text(&mut text, &mut blocks);
+    blocks.join("\n")
+}
+
+/// Each text line is one paragraph in the class-reference data:
+/// convert it inline and push it as its own block; blank lines
+/// carry no block.
+fn flush_doc_text(text: &mut Vec<&str>, blocks: &mut Vec<String>) {
+    for line in text.drain(..) {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let converted = convert_inline(line.trim());
+        if !converted.is_empty() {
+            blocks.push(converted);
+        }
+    }
+}
+
+/// A gdscript fence: the lines joined with single newlines.
+fn render_fence(lines: &[&str]) -> String {
+    format!("```gdscript\n{}\n```", lines.join("\n"))
+}
+
+/// `[codeblocks]` rendering: only the gdscript tab, its lines
+/// joined with single newlines inside the fence.
+fn render_codeblocks(lines: &[&str]) -> Option<String> {
+    let start = lines.iter().position(|l| *l == "[gdscript]")? + 1;
+    let mut inner: Vec<&str> = Vec::new();
+    let mut i = start;
+    while i < lines.len() && lines[i] != "[/gdscript]" {
+        inner.push(lines[i]);
+        i += 1;
+    }
+    Some(format!("```gdscript\n{}\n```", inner.join("\n")))
+}
+
+/// Inline BBCode -> markdown, fitted against captured engine
+/// hovers. `[code]` spans stay literal; reference tags with an
+/// argument (`[param x]`, `[method x]`, ...) and bare reference
+/// tags (`[Vector2]`, `[RID]`, ...) become backticked names;
+/// `[lb]` / `[rb]` are the literal-bracket escapes.
+fn convert_inline(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(open) = rest.find('[') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        let Some(close) = after.find(']') else {
+            out.push_str(&rest[open..]);
+            return out;
+        };
+        let tag = &after[..close];
+        let tail = &after[close + 1..];
+        match tag {
+            "code" => match tail.find("[/code]") {
+                Some(end) => {
+                    out.push('`');
+                    out.push_str(&tail[..end]);
+                    out.push('`');
+                    rest = &tail[end + "[/code]".len()..];
+                }
+                None => {
+                    out.push_str("[code]");
+                    rest = tail;
+                }
+            },
+            "/code" => rest = tail,
+            "b" | "/b" => {
+                out.push_str("**");
+                rest = tail;
+            }
+            "i" | "/i" => {
+                out.push('*');
+                rest = tail;
+            }
+            "lb" => {
+                out.push('[');
+                rest = tail;
+            }
+            "rb" => {
+                out.push(']');
+                rest = tail;
+            }
+            "kbd" => {
+                out.push('`');
+                rest = tail;
+            }
+            "/kbd" => {
+                out.push('`');
+                rest = tail;
+            }
+            "br" => {
+                out.push('\n');
+                rest = tail;
+            }
+            _ if tag.starts_with("url=") => {
+                let raw_url = &tag["url=".len()..];
+                let url = raw_url
+                    .strip_prefix("$DOCS_URL")
+                    .map(|rest| format!("https://docs.godotengine.org/en/4.7{rest}"))
+                    .unwrap_or_else(|| raw_url.to_string());
+                match tail.find("[/url]") {
+                    Some(end) => {
+                        out.push('[');
+                        out.push_str(&tail[..end]);
+                        out.push_str("](");
+                        out.push_str(&url);
+                        out.push(')');
+                        rest = &tail[end + "[/url]".len()..];
+                    }
+                    None => rest = tail,
+                }
+            }
+            "url" => match tail.find("[/url]") {
+                Some(end) => {
+                    out.push_str(&tail[..end]);
+                    rest = &tail[end + "[/url]".len()..];
+                }
+                None => rest = tail,
+            },
+            "/url" => rest = tail,
+            _ => {
+                if let Some((_, arg)) = tag.split_once(' ') {
+                    // A reference tag with an argument: backtick the
+                    // argument exactly as written.
+                    if matches!(
+                        tag.split(' ').next().unwrap_or(""),
+                        "param"
+                            | "method"
+                            | "member"
+                            | "constant"
+                            | "signal"
+                            | "enum"
+                            | "annotation"
+                            | "theme_item"
+                    ) {
+                        out.push('`');
+                        out.push_str(arg.trim());
+                        out.push('`');
+                    } else {
+                        out.push('[');
+                        out.push_str(tag);
+                        out.push(']');
+                    }
+                    rest = tail;
+                } else if is_bare_ref(tag) {
+                    out.push('`');
+                    out.push_str(tag);
+                    out.push('`');
+                    rest = tail;
+                } else {
+                    out.push('[');
+                    out.push_str(tag);
+                    out.push(']');
+                    rest = tail;
+                }
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A bare `[Name]` tag is a class-reference link when the content
+/// is an identifier path (letters, digits, `_`, `.`, `@`, `/`).
+fn is_bare_ref(tag: &str) -> bool {
+    let mut chars = tag.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphabetic() || c == '_' || c == '@' => {}
+        _ => return false,
+    }
+    tag.chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '@' | '/'))
+}
 /// One `##` line's text: the marker and one leading space stripped.
 fn doc_line_text(line: &str) -> String {
     let t = line.trim_start();
