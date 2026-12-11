@@ -1,0 +1,44 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "_meta": {
+    "io.modelcontextprotocol.registry/publisher-provided": {
+      "ai.qompass/beckett/generated-from": {
+        "date": "2026-12-11",
+        "generator": "fleet shape-cure lane C 2026-12-11 (authored from repo manifest + README; not install-generated)",
+        "sourceCommit": "d172b6f"
+      },
+      "ai.qompass/identity": {
+        "about": "https://qompass.ai/about",
+        "contact": "mailto:map@qompass.ai",
+        "cratesIoMaintainer": "https://crates.io/users/PhaedrusFlow",
+        "githubMaintainer": "https://github.com/PhaedrusFlow",
+        "githubOrganization": "https://github.com/qompassai",
+        "gitlabMaintainer": "https://gitlab.com/PhaedrusFlow",
+        "huggingFace": "https://huggingface.co/qompass",
+        "mcpCatalog": "https://qompass.ai/solutions/mcp-servers/",
+        "orcid": "https://orcid.org/0000-0002-0302-4812",
+        "publisher": "Qompass AI",
+        "zenodoCommunity": "https://zenodo.org/communities/qompassai"
+      }
+    }
+  },
+  "description": "Clean-room GDScript language server in Rust: a library core (beckett-core) that the estate's making tools embed in-process, plus a thin stdio LSP binary (beckett) that editors run. The dialect of record is Godot 4.7's GDScript. This identity enrolment is authored from the repo: beckett's surface is LSP over stdio, not MCP; the card is a discovery record, not an MCP endpoint declaration.",
+  "name": "ai.qompass/beckett",
+  "packages": [
+    {
+      "identifier": "beckett",
+      "registryType": "cargo",
+      "transport": {
+        "type": "stdio"
+      },
+      "version": "0.1.0"
+    }
+  ],
+  "repository": {
+    "source": "github",
+    "url": "https://github.com/qompassai/beckett"
+  },
+  "title": "Beckett",
+  "version": "0.1.0",
+  "websiteUrl": "https://github.com/qompassai/beckett"
+}
