@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "beckett": {
+      "command": "/opt/beckett/bin/beckett",
+      "args": []
+    }
+  }
+}
