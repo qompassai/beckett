@@ -1,0 +1,70 @@
+{
+  "capabilities": {
+    "extensions": [
+      {
+        "description": "This agent's interface is MCP over stdio, not A2A. The card is a capability manifest and discovery record, not an A2A endpoint declaration; no A2A endpoint exists for this agent. The params carry the invocation facts a client config generator needs to wire this server from the card alone.",
+        "params": {
+          "generatedFrom": {
+            "date": "2026-12-11",
+            "generator": "fleet shape-cure lane C 2026-12-11 (authored from repo manifest + README; not install-generated)",
+            "sourceCommit": "d172b6f"
+          },
+          "implementation": "lsp",
+          "interface": "lsp",
+          "invocation": {
+            "args": [],
+            "command": "/opt/beckett/bin/beckett",
+            "protocolEra": "2026-07-28",
+            "transport": "stdio"
+          },
+          "registryName": "ai.qompass/beckett"
+        },
+        "required": false,
+        "uri": "https://qompass.ai/extensions/mcp-interface/v1"
+      }
+    ],
+    "pushNotifications": false,
+    "streaming": false
+  },
+  "defaultInputModes": [
+    "application/json"
+  ],
+  "defaultOutputModes": [
+    "application/json"
+  ],
+  "description": "Clean-room GDScript language server in Rust: a library core (beckett-core) that the estate's making tools embed in-process, plus a thin stdio LSP binary (beckett) that editors run. The dialect of record is Godot 4.7's GDScript. This identity enrolment is authored from the repo: beckett's surface is LSP over stdio, not MCP; the card is a discovery record, not an MCP endpoint declaration.",
+  "documentationUrl": "https://github.com/qompassai/beckett",
+  "name": "Beckett",
+  "provider": {
+    "organization": "Qompass AI",
+    "url": "https://qompass.ai"
+  },
+  "skills": [
+    {
+      "description": "Diagnostics for Godot 4.7 GDScript rendered between the lines: the annotation layer editors show while you wait.",
+      "id": "gdscript-diagnostics",
+      "name": "GDScript diagnostics",
+      "tags": [
+        "mcp",
+        "beckett"
+      ]
+    },
+    {
+      "description": "Stdio LSP binary for editors, backed by the embeddable beckett-core library.",
+      "id": "language-server",
+      "name": "Language server",
+      "tags": [
+        "mcp",
+        "beckett"
+      ]
+    }
+  ],
+  "supportedInterfaces": [
+    {
+      "protocolBinding": "https://qompass.ai/extensions/mcp-interface/v1",
+      "protocolVersion": "1.0",
+      "url": "/opt/beckett/bin/beckett"
+    }
+  ],
+  "version": "0.1.0"
+}
