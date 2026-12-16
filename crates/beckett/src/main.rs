@@ -15,7 +15,93 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use beckett_core::{NativeDb, Project};
+use serde::Deserialize;
 use serde_json::{Value, json};
+
+/// Default upper bound on one LSP frame, in bytes. Frames past
+/// the bound end the session (the frame is never buffered).
+pub const DEFAULT_FRAME_BYTES_MAX: usize = 16 * 1024 * 1024;
+
+/// The server config file's schema
+/// (`$XDG_CONFIG_HOME/beckett/beckett.toml`). Beckett's behaviour
+/// surface is deliberately small: this is its one compiled-in
+/// bound, carried in the file so a deployment can lower it
+/// without a rebuild. An absent key keeps the compiled default.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileConfig {
+    #[serde(default = "default_frame_bytes_max")]
+    frame_bytes_max: usize,
+}
+
+fn default_frame_bytes_max() -> usize {
+    DEFAULT_FRAME_BYTES_MAX
+}
+
+impl Default for FileConfig {
+    fn default() -> Self {
+        Self {
+            frame_bytes_max: DEFAULT_FRAME_BYTES_MAX,
+        }
+    }
+}
+
+/// The default config path for the given homes (pure, for
+/// tests): `<config-home>/beckett/beckett.toml`, where the
+/// config home is `$XDG_CONFIG_HOME` when set and non-empty,
+/// else `$HOME/.config`.
+fn config_path(xdg: Option<&str>, home: Option<&str>) -> PathBuf {
+    let base = match xdg {
+        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
+        _ => match home {
+            Some(home) => PathBuf::from(home).join(".config"),
+            None => PathBuf::from(".config"),
+        },
+    };
+    base.join("beckett").join("beckett.toml")
+}
+
+/// Resolve the config file to read, in precedence order:
+/// `--config <path>` flag, else `$BECKETT_CONFIG`, else the
+/// default XDG path when that file exists. An explicitly named
+/// file (flag or env) is required to exist and parse; a missing
+/// default file is not an error (compiled defaults apply).
+fn load_config(args: &[String]) -> Result<FileConfig, String> {
+    let mut explicit: Option<PathBuf> = None;
+    let mut argv = args.iter();
+    while let Some(arg) = argv.next() {
+        if arg == "--config" {
+            let value = argv
+                .next()
+                .ok_or_else(|| "--config needs a path value".to_string())?;
+            explicit = Some(PathBuf::from(value));
+        }
+    }
+    if explicit.is_none()
+        && let Ok(value) = std::env::var("BECKETT_CONFIG")
+        && !value.is_empty()
+    {
+        explicit = Some(PathBuf::from(value));
+    }
+    let (path, required) = match explicit {
+        Some(path) => (path, true),
+        None => {
+            let xdg = std::env::var("XDG_CONFIG_HOME").ok();
+            let home = std::env::var("HOME").ok();
+            (config_path(xdg.as_deref(), home.as_deref()), false)
+        }
+    };
+    if !path.is_file() {
+        if required {
+            return Err(format!("config file not found: {}", path.display()));
+        }
+        return Ok(FileConfig::default());
+    }
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    toml::from_str(&text)
+        .map_err(|e| format!("config {} does not parse: {e}", path.display()))
+}
 
 struct Server {
     root: Option<PathBuf>,
@@ -31,6 +117,14 @@ fn main() -> ExitCode {
         println!("beckett {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let config = match load_config(&args) {
+        Ok(config) => config,
+        Err(message) => {
+            eprintln!("beckett: {message}");
+            return ExitCode::from(2);
+        }
+    };
     let stdin = std::io::stdin();
     let mut reader = BufReader::new(stdin.lock());
     let mut server = Server {
@@ -39,7 +133,7 @@ fn main() -> ExitCode {
         shutdown: false,
         out: std::io::stdout(),
     };
-    while let Some(body) = read_message(&mut reader) {
+    while let Some(body) = read_message(&mut reader, config.frame_bytes_max) {
         let Ok(msg) = serde_json::from_str::<Value>(&body) else {
             continue;
         };
@@ -54,8 +148,9 @@ fn main() -> ExitCode {
     }
 }
 
-/// Read one LSP frame. Returns None at EOF.
-fn read_message(reader: &mut impl BufRead) -> Option<String> {
+/// Read one LSP frame. Returns None at EOF, or when the frame
+/// exceeds `frame_bytes_max`.
+fn read_message(reader: &mut impl BufRead, frame_bytes_max: usize) -> Option<String> {
     let mut content_length: Option<usize> = None;
     loop {
         let mut line = String::new();
@@ -74,7 +169,7 @@ fn read_message(reader: &mut impl BufRead) -> Option<String> {
         }
     }
     let len = content_length?;
-    if len > 16 * 1024 * 1024 {
+    if len > frame_bytes_max {
         return None;
     }
     let mut buf = vec![0u8; len];
@@ -432,5 +527,31 @@ fn project_root_for(path: &Path) -> Option<PathBuf> {
             return Some(cur.to_path_buf());
         }
         cur = cur.parent()?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_path_prefers_xdg_home() {
+        assert_eq!(
+            config_path(Some("/xdg"), Some("/home/u")),
+            PathBuf::from("/xdg/beckett/beckett.toml")
+        );
+    }
+
+    #[test]
+    fn config_path_falls_back_to_home_config() {
+        let want = PathBuf::from("/home/u/.config/beckett/beckett.toml");
+        assert_eq!(config_path(None, Some("/home/u")), want);
+        assert_eq!(config_path(Some(""), Some("/home/u")), want);
+    }
+
+    #[test]
+    fn missing_default_file_yields_compiled_default() {
+        let cfg = load_config(&[]).expect("no explicit config in this env");
+        assert_eq!(cfg.frame_bytes_max, DEFAULT_FRAME_BYTES_MAX);
     }
 }
